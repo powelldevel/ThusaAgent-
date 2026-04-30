@@ -7,6 +7,8 @@ const DEFAULT_STEPS = [
 ];
 
 function statusLabel(status) {
+  if (status === "success") return "Success";
+  if (status === "manual_review") return "Manual Review";
   if (status === "checked") return "Checked";
   if (status === "ready") return "Ready";
   if (status === "flagged") return "Flagged";
@@ -18,11 +20,11 @@ export default function Stepper({ steps = DEFAULT_STEPS, activeStep }) {
   const mergedSteps = DEFAULT_STEPS.map((step) => steps.find((item) => item.key === step.key) ?? step);
 
   return (
-    <div className="grid gap-4 md:grid-cols-3">
+    <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
       {mergedSteps.map((step, index) => {
         const isRunning = activeStep === step.key && step.status === "pending";
-        const isComplete = ["checked", "ready"].includes(step.status);
-        const isFlagged = step.status === "flagged";
+        const isComplete = ["checked", "ready", "success"].includes(step.status);
+        const isFlagged = ["flagged", "manual_review"].includes(step.status);
 
         return (
           <div
@@ -65,6 +67,31 @@ export default function Stepper({ steps = DEFAULT_STEPS, activeStep }) {
               </span>
             </div>
             <p className="mt-4 text-sm leading-6 text-slate-600">{step.summary}</p>
+            {step.tax_pdf_analysis ? (
+              <dl className="mt-4 grid gap-2 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="font-semibold text-slate-500">Tax status</dt>
+                  <dd className="text-right font-semibold text-ink">{step.tax_pdf_analysis.tax_compliance_status}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="font-semibold text-slate-500">Expiry date</dt>
+                  <dd className="text-right text-ink">{step.tax_pdf_analysis.expiry_date ?? "Not found"}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="font-semibold text-slate-500">PIN</dt>
+                  <dd className="text-right text-ink">{step.tax_pdf_analysis.pin ?? "Not found"}</dd>
+                </div>
+              </dl>
+            ) : null}
+            {step.reconciliation ? (
+              <div className="mt-4 rounded-lg bg-emerald/10 p-3 text-xs leading-5 text-harbour">
+                <p className="font-semibold text-ink">RAG reconciliation</p>
+                <p className="mt-1">{step.reconciliation.finding}</p>
+                <p className="mt-2 font-semibold text-emerald">
+                  Verified against {step.reconciliation.citations?.[0]?.source ?? "Local SARS knowledge base"}
+                </p>
+              </div>
+            ) : null}
             <div className="mt-5 text-sm font-semibold text-harbour">{statusLabel(isRunning ? "running" : step.status)}</div>
           </div>
         );

@@ -4,3 +4,7 @@ langgraph
 pydantic
 openai
 python-dotenv
+httpx
+PyMuPDF
+python-multipart
+chromadb

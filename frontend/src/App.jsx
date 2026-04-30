@@ -1,12 +1,13 @@
-import { ClipboardCheck, Play, ShieldCheck } from "lucide-react";
+import { ClipboardCheck, Download, FileUp, Play, ShieldCheck } from "lucide-react";
 import { useMemo, useState } from "react";
 
-import { startAudit } from "./api.js";
+import { analyzeTaxPdf, streamAudit } from "./api.js";
 import Stepper from "./components/Stepper.jsx";
 
 const DEFAULT_STEPS = [
   { key: "cipc", label: "CIPC", status: "pending", summary: "Awaiting company verification." },
   { key: "sars", label: "SARS", status: "pending", summary: "Awaiting tax status check." },
+  { key: "tax_law", label: "2026 Law Check", status: "pending", summary: "Awaiting local RAG reconciliation." },
   { key: "bbbee", label: "B-BBEE", status: "pending", summary: "Awaiting contributor assessment." },
 ];
 
@@ -15,13 +16,80 @@ export default function App() {
   const [audit, setAudit] = useState(null);
   const [steps, setSteps] = useState(DEFAULT_STEPS);
   const [activeStep, setActiveStep] = useState(null);
+  const [completionScore, setCompletionScore] = useState(0);
   const [isRunning, setIsRunning] = useState(false);
+  const [isAnalyzingPdf, setIsAnalyzingPdf] = useState(false);
+  const [taxPdfAnalysis, setTaxPdfAnalysis] = useState(null);
+  const [thoughtTrace, setThoughtTrace] = useState([]);
   const [error, setError] = useState("");
 
-  const completionScore = useMemo(() => {
-    const complete = steps.filter((step) => ["checked", "ready"].includes(step.status)).length;
-    return Math.round((complete / steps.length) * 100);
-  }, [steps]);
+  const statusText = useMemo(() => {
+    if (isRunning && activeStep) return "Agent running";
+    if (audit?.overall_status === "tender_ready") return "Tender ready";
+    if (audit?.overall_status === "needs_attention") return "Needs attention";
+    return "Ready to scan";
+  }, [activeStep, audit, isRunning]);
+
+  function mergeSteps(incomingSteps, pdfAnalysis = taxPdfAnalysis) {
+    return DEFAULT_STEPS.map((step) => {
+      const incomingStep = incomingSteps.find((item) => item.key === step.key) ?? step;
+      if (incomingStep.key === "sars" && pdfAnalysis && !incomingStep.tax_pdf_analysis) {
+        return {
+          ...incomingStep,
+          summary: "Tax Clearance PDF analyzed locally. Run audit to compare it with the agent workflow.",
+          tax_pdf_analysis: pdfAnalysis,
+        };
+      }
+      return incomingStep;
+    });
+  }
+
+  async function handleTaxPdf(file) {
+    if (!file) return;
+    setError("");
+    setIsAnalyzingPdf(true);
+
+    try {
+      const analysis = await analyzeTaxPdf(file);
+      setTaxPdfAnalysis(analysis);
+      setSteps((currentSteps) => mergeSteps(currentSteps, analysis));
+    } catch (pdfError) {
+      setError(pdfError.message);
+    } finally {
+      setIsAnalyzingPdf(false);
+    }
+  }
+
+  function downloadAuditReport() {
+    if (!audit) return;
+
+    const report = [
+      "ThusaAgent Audit Report",
+      `Company registration number: ${audit.company_registration_number}`,
+      `Overall status: ${audit.overall_status}`,
+      `Readiness score: ${audit.readiness_score}%`,
+      "",
+      "Agent log:",
+      ...(audit.logs ?? []).map((item) => `- ${item}`),
+      "",
+      "Findings:",
+      ...audit.steps.map((step) => `- ${step.label}: ${step.status} - ${step.summary}`),
+      "",
+      "Recommendations:",
+      ...audit.recommendations.map((item) => `- ${item}`),
+      "",
+      "Sources:",
+      ...audit.steps.flatMap((step) => step.citations?.map((citation) => `- ${citation.source}: ${citation.url}`) ?? []),
+    ].join("\n");
+
+    const blob = new Blob([report], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `thusa-agent-audit-${audit.company_registration_number.replaceAll("/", "-")}.txt`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   async function handleStartAudit(event) {
     event.preventDefault();
@@ -29,27 +97,31 @@ export default function App() {
     setAudit(null);
     setIsRunning(true);
     setSteps(DEFAULT_STEPS);
-
-    const simulatedProgress = ["cipc", "sars", "bbbee"];
-    let timer;
+    setCompletionScore(0);
+    setActiveStep("cipc");
+    setThoughtTrace([]);
 
     try {
-      for (const key of simulatedProgress) {
-        setActiveStep(key);
-        await new Promise((resolve) => {
-          timer = window.setTimeout(resolve, 260);
-        });
-      }
+      await streamAudit(registrationNumber, (eventData) => {
+        if (eventData.type === "progress") {
+          setActiveStep(eventData.active_step);
+          setCompletionScore(eventData.completion);
+          setSteps(mergeSteps(eventData.steps));
+          setThoughtTrace(eventData.logs ?? []);
+        }
 
-      const result = await startAudit(registrationNumber);
-      setAudit(result);
-      setSteps(result.steps);
-      setActiveStep(null);
+        if (eventData.type === "complete") {
+          setAudit(eventData.audit);
+          setSteps(mergeSteps(eventData.audit.steps));
+          setCompletionScore(100);
+          setActiveStep(null);
+          setThoughtTrace(eventData.audit.logs ?? []);
+        }
+      }, taxPdfAnalysis);
     } catch (auditError) {
       setError(auditError.message);
       setActiveStep(null);
     } finally {
-      window.clearTimeout(timer);
       setIsRunning(false);
     }
   }
@@ -72,6 +144,7 @@ export default function App() {
           <div className="rounded-lg border border-white/10 bg-white/10 p-5">
             <p className="text-sm text-slate-200">Audit completion</p>
             <p className="mt-2 text-4xl font-bold">{completionScore}%</p>
+            <p className="mt-1 text-sm font-semibold text-mint">{statusText}</p>
             <div className="mt-4 h-2 w-56 rounded-full bg-white/15">
               <div className="h-2 rounded-full bg-emerald transition-all" style={{ width: `${completionScore}%` }} />
             </div>
@@ -111,11 +184,57 @@ export default function App() {
             {isRunning ? "Running audit" : "Run audit"}
           </button>
 
+          <label
+            className="mt-5 flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-center transition hover:border-emerald hover:bg-emerald/5"
+            htmlFor="tax-pdf"
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault();
+              handleTaxPdf(event.dataTransfer.files[0]);
+            }}
+          >
+            <FileUp className="h-6 w-6 text-harbour" />
+            <span className="mt-2 text-sm font-semibold text-ink">
+              {isAnalyzingPdf ? "Analyzing Tax Clearance PDF" : "Upload Tax Clearance PDF"}
+            </span>
+            <span className="mt-1 text-xs leading-5 text-slate-500">
+              Drop a PDF here or choose one from this machine.
+            </span>
+            <input
+              accept="application/pdf"
+              className="hidden"
+              id="tax-pdf"
+              onChange={(event) => handleTaxPdf(event.target.files[0])}
+              type="file"
+            />
+          </label>
+
+          {taxPdfAnalysis ? (
+            <div className="mt-4 rounded-lg bg-emerald/10 p-3 text-sm text-harbour">
+              PDF ready: {taxPdfAnalysis.tax_compliance_status} status
+              {taxPdfAnalysis.expiry_date ? `, expires ${taxPdfAnalysis.expiry_date}` : ""}
+              {taxPdfAnalysis.annual_revenue ? `, revenue R${taxPdfAnalysis.annual_revenue.toLocaleString()}` : ""}
+            </div>
+          ) : null}
+
           {error ? <p className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
         </form>
 
         <div className="space-y-6">
           <Stepper activeStep={activeStep} steps={steps} />
+
+          {thoughtTrace.length ? (
+            <section className="rounded-lg border border-slate-200 bg-white p-6">
+              <p className="text-sm font-semibold uppercase tracking-wider text-slate-500">Thought Trace</p>
+              <div className="mt-4 grid gap-3">
+                {thoughtTrace.map((traceItem) => (
+                  <p className="rounded-lg bg-midnight px-4 py-3 text-sm leading-6 text-mint" key={traceItem}>
+                    {traceItem}
+                  </p>
+                ))}
+              </div>
+            </section>
+          ) : null}
 
           {audit ? (
             <section className="rounded-lg border border-slate-200 bg-white p-6">
@@ -130,6 +249,16 @@ export default function App() {
                   {audit.company_registration_number}
                 </span>
               </div>
+              {completionScore === 100 ? (
+                <button
+                  className="mt-5 flex items-center justify-center gap-2 rounded-lg bg-midnight px-4 py-3 text-sm font-semibold text-white transition hover:bg-harbour"
+                  onClick={downloadAuditReport}
+                  type="button"
+                >
+                  <Download className="h-4 w-4" />
+                  Download Audit Report
+                </button>
+              ) : null}
               <div className="mt-5 grid gap-3">
                 {audit.recommendations.map((recommendation) => (
                   <p className="rounded-lg bg-slate-50 p-4 text-sm leading-6 text-slate-700" key={recommendation}>
