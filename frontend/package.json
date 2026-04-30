@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "framer-motion": "^12.23.24",
     "react": "latest",
     "react-dom": "latest",
     "lucide-react": "latest"
